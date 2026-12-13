@@ -139,7 +139,6 @@ fun Shell(vm: AppViewModel, ui: UiState) {
     // on every tick. The two consumers (MiniPlayer + the fullscreen scrubber/
     // lyrics) collect it in their own leaf scopes instead.
     val current = ui.trackByHash[playback.currentId]
-    val fullscreen = remember { mutableStateOf(false) }
 
     // Frosted-glass plumbing ("glass, not boxes", Liner): the scrolling content
     // is the blur SOURCE; the floating chrome (mini player + tab bar) renders
@@ -244,7 +243,7 @@ fun Shell(vm: AppViewModel, ui: UiState) {
             ) {
                 if (current != null) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.xs)) {
-                        MiniPlayer(current, playback, vm) { fullscreen.value = true }
+                        MiniPlayer(current, playback, vm) { vm.openFullscreen() }
                     }
                 }
             }
@@ -257,7 +256,7 @@ fun Shell(vm: AppViewModel, ui: UiState) {
         // like Apple Music, rendered in a forced-dark palette (the AM now-playing
         // stage is always dark because it is dominated by the cover art).
         AnimatedVisibility(
-            visible = fullscreen.value && current != null,
+            visible = ui.fullscreenOpen && current != null,
             enter = slideInVertically(Motion.slide, initialOffsetY = { it / 2 }) + fadeIn(Motion.fade) +
                 scaleIn(initialScale = 0.92f, animationSpec = Motion.snappy),
             exit = slideOutVertically(Motion.slide, targetOffsetY = { it / 2 }) + fadeOut(tween(200)) +
@@ -269,7 +268,7 @@ fun Shell(vm: AppViewModel, ui: UiState) {
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         local.auralis.client.ui.player.FullscreenPlayer(current, playback, ui, vm) {
-                            fullscreen.value = false
+                            vm.closeFullscreen()
                         }
                     }
                 }

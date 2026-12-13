@@ -1,7 +1,7 @@
 import { search } from "@/server/library/repository";
 import { json } from "@/server/http";
 import { getRequestUser } from "@/server/auth";
-import { onlineSearch, downloadsAvailable, type OnlineResult } from "@/server/library/downloader";
+import { onlineSearch, type OnlineResult } from "@/server/library/downloader";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,19 +15,19 @@ export async function GET(request: Request) {
   const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get("limit") ?? "50", 10) || 50, 1), 200);
   const wantOnline = url.searchParams.get("online") === "1";
   if (!q) {
-    return json({ tracks: [], albums: [], artists: [], query: "", online: { enabled: await downloadsAvailable(), results: [] } });
+    return json({ tracks: [], albums: [], artists: [], query: "", online: { enabled: true, results: [] } });
   }
 
   const local = search(q, limit);
-  // `online=1`: also ask the JS YouTube engine for hits so the client can offer tracks
-  // that are NOT in the library yet ("search it and download it"). The client
-  // asks for it when its local results are starving (or empty).
+  // `online=1`: also ask the JS YouTube engine for hits so the client can stream
+  // tracks that are NOT in the local library yet (zero disk download).
   let online: { enabled: boolean; results: OnlineResult[]; error?: string };
   if (wantOnline) {
-    const res = await onlineSearch(q, 8);
+    const onlineLimit = Math.min(limit, 25);
+    const res = await onlineSearch(q, onlineLimit, { bypassDownloadGate: true });
     online = { enabled: res.enabled, results: res.results, ...(res.error ? { error: res.error } : {}) };
   } else {
-    online = { enabled: await downloadsAvailable(), results: [] };
+    online = { enabled: true, results: [] };
   }
   return json({ ...local, query: q, online });
 }

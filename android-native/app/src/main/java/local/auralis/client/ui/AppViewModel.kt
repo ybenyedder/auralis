@@ -151,6 +151,9 @@ data class UiState(
     val onlineResults: List<OnlineTrack> = emptyList(),
     val onlineEnabled: Boolean = false,
     val onlineLoading: Boolean = false,
+    val artistOnlineHash: String? = null,
+    val artistOnlineTracks: List<Track> = emptyList(),
+    val artistOnlineLoading: Boolean = false,
 
     // "Chercher en chantant" (hum-to-search): the recording sheet + the
     // POST /api/recognize verdict. `humError` holds a catalogue KEY (not a
@@ -227,6 +230,7 @@ data class UiState(
 
     val commandOpen: Boolean = false,
     val visualizerOpen: Boolean = false,
+    val fullscreenOpen: Boolean = false,
     val volume: Float = 0.85f,
     /** Endless listening: when the queue ends, auto-append similar tracks. */
     val autoplay: Boolean = true,
@@ -248,7 +252,29 @@ data class UiState(
     val toastActionLabel: String? = null,
 
     val trackByHash: Map<String, Track> = emptyMap(),
-)
+) {
+    fun hasTransientOverlay(): Boolean =
+        addMenuOpen ||
+            libraryMenuPlaylist != null ||
+            createPlaylistOpen ||
+            importLinkOpen ||
+            playlistMenuOpen ||
+            playlistRenaming ||
+            playlistExportOpen ||
+            playlistInviteOpen ||
+            playlistTikTokOpen
+
+    fun hasBackDestination(hasCurrentTrack: Boolean): Boolean {
+        if (phase != Phase.READY) return false
+        if (visualizerOpen || commandOpen || importSheetOpen || humSheetOpen || donateDue) return true
+        if (contextTrack != null || contextAlbum != null || contextArtist != null) return true
+        if (hasTransientOverlay()) return true
+        if (fullscreenOpen && hasCurrentTrack) return true
+        if (selectionMode) return true
+        if (backStack.isNotEmpty()) return true
+        return nav.view != ViewId.HOME
+    }
+}
 
 private const val DEFAULT_SERVER_URL = "https://auralis.webtvmedia.net"
 
@@ -585,23 +611,58 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- navigation --------------------------------------------------------
 
+    fun openFullscreen() { _ui.update { it.copy(fullscreenOpen = true) } }
+    fun closeFullscreen() { _ui.update { it.copy(fullscreenOpen = false) } }
+
     fun navigate(view: ViewId, id: String? = null) {
+        val target = NavTarget(view, id)
         _ui.update {
-            // Switching tabs (Apple Music's five roots) resets the stack — each tab
-            // is a fresh navigation context; pushing a tab would otherwise bury it.
-            val switchTab = view in rootViewIds
-            clearTransientOverlays(it).copy(
-                backStack = if (switchTab) emptyList() else (it.backStack + it.nav).takeLast(24),
-                nav = NavTarget(view, id),
+            val next = clearTransientOverlays(it).copy(fullscreenOpen = false)
+            if (it.nav == target) return@update next
+            next.copy(
+                backStack = (it.backStack + it.nav).takeLast(24),
+                nav = target,
             )
         }
     }
 
     fun back() {
+        val hasCurrentTrack = player.snapshot.value.currentId != null
+        val cur = _ui.value
+        if (cur.visualizerOpen) { toggleVisualizer(); return }
+        if (cur.commandOpen) { closeCommand(); return }
+        if (cur.importSheetOpen) { dismissImportSheet(); return }
+        if (cur.humSheetOpen) { closeHumSheet(); return }
+        if (cur.contextTrack != null || cur.contextAlbum != null || cur.contextArtist != null) {
+            closeMenus()
+            return
+        }
+        if (cur.hasTransientOverlay()) {
+            _ui.update { clearTransientOverlays(it) }
+            return
+        }
+        if (cur.donateDue) { dismissDonate(); return }
+        if (cur.fullscreenOpen && hasCurrentTrack) {
+            closeFullscreen()
+            return
+        }
+        if (cur.selectionMode) { exitSelection(); return }
         _ui.update {
             val prev = it.backStack.lastOrNull()
-                ?: return@update clearTransientOverlays(it).copy(nav = NavTarget(ViewId.HOME))
-            clearTransientOverlays(it).copy(nav = prev, backStack = it.backStack.dropLast(1))
+            if (prev != null) {
+                clearTransientOverlays(it).copy(
+                    nav = prev,
+                    backStack = it.backStack.dropLast(1),
+                    fullscreenOpen = false,
+                )
+            } else if (it.nav.view != ViewId.HOME) {
+                clearTransientOverlays(it).copy(
+                    nav = NavTarget(ViewId.HOME),
+                    fullscreenOpen = false,
+                )
+            } else {
+                clearTransientOverlays(it).copy(fullscreenOpen = false)
+            }
         }
     }
 
@@ -619,6 +680,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         source: QueueSource = QueueSource.Library,
         from: String? = null,
     ) {
+        indexOnlineTracks(list + track)
+        registerArtistOnlineTrackIfNeeded(track.trackhash)
         accounting.setQueueSource(source)
         _playingFrom.value = from ?: tagOf(source)
         player.playTracks(list, if (startIndex < 0) 0 else startIndex)
@@ -631,6 +694,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         from: String? = null,
     ) {
         if (list.isNotEmpty()) {
+            indexOnlineTracks(list)
+            list.getOrNull(startIndex.coerceIn(0, list.lastIndex))?.let {
+                registerArtistOnlineTrackIfNeeded(it.trackhash)
+            }
             accounting.setQueueSource(source)
             _playingFrom.value = from ?: tagOf(source)
             player.playTracks(list, startIndex)
@@ -792,7 +859,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- context menus (track / album / artist) ----------------------------
 
-    fun openTrackMenu(track: Track) { _ui.update { it.copy(contextTrack = track) } }
+    fun openTrackMenu(track: Track) {
+        indexOnlineTracks(listOf(track))
+        registerArtistOnlineTrackIfNeeded(track.trackhash)
+        _ui.update { it.copy(contextTrack = track) }
+    }
     fun openAlbumMenu(album: Album) { _ui.update { it.copy(contextAlbum = album) } }
     fun openArtistMenu(artist: Artist) { _ui.update { it.copy(contextArtist = artist) } }
     fun closeTrackMenu() = closeMenus()
@@ -952,6 +1023,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- favorites / dislikes ----------------------------------------------
 
     fun toggleFavorite(trackhash: String) {
+        registerArtistOnlineTrackIfNeeded(trackhash)
         val isFav = _ui.value.favorites.contains(trackhash)
         _ui.update {
             val next = it.favorites.toMutableSet()
@@ -2065,6 +2137,60 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } else if (_ui.value.searchQuery == query) {
                 _ui.update { it.copy(onlineResults = emptyList(), onlineLoading = false) }
+            }
+        }
+    }
+
+    private var artistOnlineHits: Map<String, OnlineTrack> = emptyMap()
+
+    /** Index online-resolved tracks in trackIndex / trackByHash so MiniPlayer,
+     *  FullscreenPlayer, and TrackMenu always resolve them without polluting ui.tracks. */
+    private fun indexOnlineTracks(list: List<Track>) {
+        val missing = list.filter { it.trackhash.startsWith("yt:") && it.trackhash !in trackIndex }
+        if (missing.isEmpty()) return
+        for (t in missing) trackIndex = trackIndex + (t.trackhash to t)
+        val mergedIndex = trackIndex
+        accounting.setLibrary(mergedIndex)
+        _ui.update { it.copy(trackByHash = mergedIndex) }
+    }
+
+    private fun registerArtistOnlineTrackIfNeeded(trackhash: String) {
+        val hit = artistOnlineHits[trackhash] ?: return
+        viewModelScope.launch {
+            api.registerOnlineTrack(hit)?.let { saved ->
+                trackIndex = trackIndex + (saved.trackhash to saved)
+                val mergedIndex = trackIndex
+                accounting.setLibrary(mergedIndex)
+                _ui.update { it.copy(trackByHash = mergedIndex) }
+            }
+        }
+    }
+
+    /** Fetch online streaming tracks for an artist via /api/search?q=<name>&online=1&limit=25. */
+    fun loadArtistOnline(artisthash: String, artistName: String) {
+        val clean = artistName.trim()
+        if (clean.isBlank()) return
+        val cur = _ui.value
+        if (cur.artistOnlineLoading && cur.artistOnlineHash == artisthash) return
+        if (cur.artistOnlineHash == artisthash && cur.artistOnlineTracks.isNotEmpty()) return
+        _ui.update {
+            it.copy(
+                artistOnlineHash = artisthash,
+                artistOnlineTracks = if (it.artistOnlineHash == artisthash) it.artistOnlineTracks else emptyList(),
+                artistOnlineLoading = true,
+            )
+        }
+        viewModelScope.launch {
+            val (enabled, hits) = api.searchOnline(clean, limit = 25)
+            val mapped = hits.map { it.toTrack() }
+            artistOnlineHits = artistOnlineHits + hits.associateBy { "yt:${it.videoId}" }
+            _ui.update { s ->
+                if (s.artistOnlineHash != artisthash) return@update s
+                s.copy(
+                    onlineEnabled = enabled || s.onlineEnabled,
+                    artistOnlineTracks = if (enabled) mapped else emptyList(),
+                    artistOnlineLoading = false,
+                )
             }
         }
     }

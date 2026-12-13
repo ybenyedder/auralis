@@ -38,6 +38,7 @@ import { shuffleArray } from "@/store/slices/helpers";
 import { useStats } from "@/store/stats";
 import { type Mode } from "@/lib/auralis/themes";
 import { api } from "@/lib/auralis/api";
+import { onlineHitToTrack, type OnlineSearchHit } from "@/lib/auralis/onlineTrack";
 import { useT } from "@/lib/auralis/i18n";
 import {
   albumsOfArtistFrom,
@@ -63,7 +64,7 @@ import {
   plural,
 } from "@/lib/auralis/brand";
 import { cn } from "@/lib/utils";
-import type { Artist } from "@/lib/auralis/types";
+import type { Artist, Track } from "@/lib/auralis/types";
 import { CONTACT_EMAIL, PROJECT_REPO } from "@/lib/auralis/brand";
 import { DonateButton, openDonate } from "../DonateReminder";
 import { EqualizerCard } from "../EqualizerCard";
@@ -228,44 +229,190 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
   const playList = usePlayer((s) => s.playList);
   const startRadio = usePlayer((s) => s.startRadio);
   const playCounts = usePlayer((s) => s.playCounts);
+  const currentTrack = usePlayer((s) => s.currentTrack);
+  const queue = usePlayer((s) => s.queue);
   const tracks = useLibraryStore((state) => state.tracks);
   const artists = useLibraryStore((state) => state.artists);
   const albums = useLibraryStore((state) => state.albums);
   const status = useLibraryStore((state) => state.status);
-  const artist = useMemo<Artist | undefined>(
-    () => artists.find((item) => item.artisthash === artisthash),
-    [artists, artisthash],
-  );
-  const artistAlbums = useMemo(
-    () => albumsOfArtistFrom(albums, artisthash),
-    [albums, artisthash],
-  );
-  // Compute the full artist track list ONCE, then derive the top-8 from it — so the
-  // header count is the real total (not capped at 8) and the shuffle button reuses it.
-  const artistTracks = useMemo(
-    () => tracksOfArtistFrom(tracks, artisthash),
-    [tracks, artisthash],
-  );
+
+  const resolvedArtistInfo = useMemo<{ artist: Artist | undefined; matchedLocalHash?: string }>(() => {
+    const exact = artists.find((item) => item.artisthash === artisthash);
+    if (exact) return { artist: exact, matchedLocalHash: exact.artisthash };
+
+    // Resolve artist name from library tracks, active track/queue, or albums
+    // (covers online tracks whose `yt-ar:...` hash isn't in `useLibraryStore.artists`).
+    let resolvedName = "";
+    let fallbackImage: string | null = null;
+    const inspectTrack = (tr: Track | null | undefined) => {
+      if (!tr || resolvedName) return;
+      const hit = tr.artists?.find((a) => a.artisthash === artisthash);
+      if (hit?.name) {
+        resolvedName = hit.name;
+        fallbackImage = tr.image ?? null;
+      }
+    };
+    inspectTrack(currentTrack);
+    if (!resolvedName) {
+      for (const tr of queue) {
+        inspectTrack(tr);
+        if (resolvedName) break;
+      }
+    }
+    if (!resolvedName) {
+      for (const tr of tracks) {
+        inspectTrack(tr);
+        if (resolvedName) break;
+      }
+    }
+    if (!resolvedName) {
+      for (const al of albums) {
+        const hit = al.albumartists.find((a) => a.artisthash === artisthash);
+        if (hit?.name) {
+          resolvedName = hit.name;
+          fallbackImage = al.image ?? null;
+          break;
+        }
+      }
+    }
+    if (!resolvedName && artisthash.startsWith("yt-ar:")) {
+      const slug = artisthash.slice(6).trim();
+      // Client-side `onlineHitToTrack` encodes the lowercased name directly;
+      // server-side `online.ts` encodes a hex hash (resolved via tracks above).
+      if (slug && !/^[0-9a-f]{8,}$/i.test(slug)) {
+        resolvedName = slug.replace(/\b\w/g, (ch) => ch.toUpperCase());
+      }
+    }
+    if (!resolvedName) return { artist: undefined };
+
+    const lower = resolvedName.toLowerCase();
+    const localByName = artists.find((item) => item.name.toLowerCase() === lower);
+    if (localByName) {
+      return { artist: localByName, matchedLocalHash: localByName.artisthash };
+    }
+    return {
+      artist: {
+        artisthash,
+        name: resolvedName,
+        image: fallbackImage,
+      },
+    };
+  }, [artists, artisthash, tracks, albums, currentTrack, queue]);
+
+  const artist = resolvedArtistInfo.artist;
+  const effectiveHash = resolvedArtistInfo.matchedLocalHash ?? artisthash;
+
+  const artistAlbums = useMemo(() => {
+    const byHash = albumsOfArtistFrom(albums, effectiveHash);
+    if (byHash.length > 0 || !artist?.name) return byHash;
+    const lower = artist.name.toLowerCase();
+    return albums.filter((al) => al.albumartists.some((a) => a.name.toLowerCase() === lower));
+  }, [albums, effectiveHash, artist?.name]);
+
+  const localArtistTracks = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    const lowerName = artist?.name.toLowerCase();
+    for (const tr of tracksOfArtistFrom(tracks, effectiveHash)) {
+      if (!seen.has(tr.trackhash)) {
+        seen.add(tr.trackhash);
+        out.push(tr);
+      }
+    }
+    if (effectiveHash !== artisthash) {
+      for (const tr of tracksOfArtistFrom(tracks, artisthash)) {
+        if (!seen.has(tr.trackhash)) {
+          seen.add(tr.trackhash);
+          out.push(tr);
+        }
+      }
+    }
+    if (lowerName) {
+      for (const tr of tracks) {
+        if (seen.has(tr.trackhash)) continue;
+        const matchesArtist =
+          tr.artists?.some((a) => a.name.toLowerCase() === lowerName) ||
+          tr.artist?.toLowerCase() === lowerName;
+        if (matchesArtist) {
+          seen.add(tr.trackhash);
+          out.push(tr);
+        }
+      }
+    }
+    return out;
+  }, [tracks, effectiveHash, artisthash, artist?.name]);
+
+  const [onlineTracks, setOnlineTracks] = useState<Track[]>([]);
+  const [onlineLoading, setOnlineLoading] = useState(false);
+
+  useEffect(() => {
+    const artistName = artist?.name?.trim();
+    if (!artistName) {
+      setOnlineTracks([]);
+      setOnlineLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setOnlineLoading(true);
+    void api
+      .get<{ online?: { enabled: boolean; results: OnlineSearchHit[] } }>(
+        `/api/search?q=${encodeURIComponent(artistName)}&online=1&limit=25`,
+      )
+      .then((res) => {
+        if (cancelled) return;
+        const hits = res?.online?.results ?? [];
+        setOnlineTracks(hits.map(onlineHitToTrack));
+        setOnlineLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setOnlineTracks([]);
+        setOnlineLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [artist?.name]);
+
+  // Combine local tracks + deduped online tracks from the instant streaming API.
+  const artistTracks = useMemo(() => {
+    if (onlineTracks.length === 0) return localArtistTracks;
+    const seenHashes = new Set(localArtistTracks.map((tr) => tr.trackhash));
+    const seenKeys = new Set(
+      localArtistTracks.map((tr) => `${tr.title.toLowerCase().trim()}::${(tr.artist ?? "").toLowerCase().trim()}`),
+    );
+    const merged = [...localArtistTracks];
+    for (const tr of onlineTracks) {
+      const key = `${tr.title.toLowerCase().trim()}::${(tr.artist ?? "").toLowerCase().trim()}`;
+      if (seenHashes.has(tr.trackhash) || seenKeys.has(key)) continue;
+      seenHashes.add(tr.trackhash);
+      seenKeys.add(key);
+      merged.push(tr);
+    }
+    return merged;
+  }, [localArtistTracks, onlineTracks]);
+
   // "Popular" = the user's own most-played, from the player store's authoritative
   // counts (the catalogue is user-independent and carries no per-account plays).
   const topTracks = useMemo(
     () => [...artistTracks].sort((a, b) => (playCounts[b.trackhash] ?? 0) - (playCounts[a.trackhash] ?? 0)).slice(0, 8),
     [artistTracks, playCounts],
   );
-  const artistPlays = artistPlayTotals(tracks, playCounts).get(artisthash) ?? 0;
+  const artistPlays = artistPlayTotals(tracks, playCounts).get(effectiveHash) ?? 0;
 
   if (!artist) return <EmptyDetail label={t("detail.artistNotFound")} loading={status !== "ready"} round />;
+  const heroImage = artist.image ?? artistTracks[0]?.image ?? null;
   const colors = paletteForName(artist.name);
 
   return (
     <div className="fade-up">
       <section className="hero-cover px-4 pb-6 pt-7 lg:px-6 lg:pt-8" style={coverVars(colors)}>
         <div className="relative flex flex-col items-center text-center lg:flex-row lg:items-end lg:gap-6 lg:text-left">
-          {artist.image ? (
+          {heroImage ? (
             <Artwork
               name={artist.name}
               artisthash={artist.artisthash}
-              image={artist.image}
+              image={heroImage}
               size={176}
               rounded={999}
               colors={colors}
@@ -298,7 +445,7 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
               {/* Key exists in both dicts — no need for a hardcoded FR fallback. */}
               {artistPlays > 0 ? `${t("common.playsCount", undefined, { count: formatCount(artistPlays) })} · ` : ""}
               {plural(artist.albumcount ?? artistAlbums.length, "album")} ·{" "}
-              {t("common.tracksCount", undefined, { count: artist.trackcount ?? artistTracks.length })}
+              {t("common.tracksCount", undefined, { count: Math.max(artist.trackcount ?? 0, artistTracks.length) })}
               {artist.genres?.length ? ` · ${artist.genres.join(", ")}` : ""}
             </p>
           </div>
@@ -314,7 +461,7 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
           </button>
           <button
             onClick={() => artistTracks.length && playList(shuffleArray(artistTracks), 0)}
-            disabled={topTracks.length === 0}
+            disabled={artistTracks.length === 0}
             className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
             aria-label={t("detail.shuffleArtist")}
           >
@@ -334,6 +481,12 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
 
       <div className="px-4 py-5 lg:px-6">
         <SectionHeader title={t("detail.popular")} eyebrow={t("detail.songs")} />
+        {onlineLoading && artistTracks.length === 0 && (
+          <div className="mb-6 flex items-center gap-2 px-1 py-3 text-[13px] font-semibold text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            {t("search.onlineSearching", "Recherche en ligne…")}
+          </div>
+        )}
         <div className="mb-8 space-y-0.5">
           {topTracks.map((track, index) => (
             <TrackRow
@@ -346,13 +499,34 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
           ))}
         </div>
 
-        <SectionHeader
-          title={t("detail.discography")}
-          eyebrow={plural(artistAlbums.length, "album")}
-        />
-        <VirtualGrid items={artistAlbums} itemKey={(a) => a.albumhash} minItemWidth={160} gap={8} estimateRowHeight={232}>
-          {(item) => <AlbumCard album={item} />}
-        </VirtualGrid>
+        {artistTracks.length > 8 && (
+          <>
+            <SectionHeader title={t("detail.allSongs", "Tous les titres")} eyebrow={`${artistTracks.length}`} />
+            <div className="mb-8 space-y-0.5">
+              {artistTracks.map((track, index) => (
+                <TrackRow
+                  key={track.trackhash}
+                  track={track}
+                  index={index}
+                  list={artistTracks}
+                  showAlbum
+                />
+              ))}
+            </div>
+          </>
+        )}
+
+        {artistAlbums.length > 0 && (
+          <>
+            <SectionHeader
+              title={t("detail.discography")}
+              eyebrow={plural(artistAlbums.length, "album")}
+            />
+            <VirtualGrid items={artistAlbums} itemKey={(a) => a.albumhash} minItemWidth={160} gap={8} estimateRowHeight={232}>
+              {(item) => <AlbumCard album={item} />}
+            </VirtualGrid>
+          </>
+        )}
       </div>
     </div>
   );
@@ -1539,7 +1713,7 @@ function ModeSelector({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => voi
               <div className="flex items-center justify-between">
                 <span className="text-[13px] font-bold text-foreground">{o.label}</span>
                 {active && (
-                  <span className="grid size-4 place-items-center rounded-full bg-[var(--primary)] text-white">
+                  <span className="grid size-4 place-items-center rounded-full bg-[var(--primary)] text-[var(--primary-foreground)]">
                     <CheckCircle2 className="size-3.5" />
                   </span>
                 )}
@@ -1597,7 +1771,7 @@ function LanguageSelector({ locale, setLocale }: { locale: "fr" | "en"; setLocal
               <div className="flex items-center justify-between">
                 <span className="text-[13px] font-bold text-foreground">{o.label}</span>
                 {active && (
-                  <span className="grid size-4 place-items-center rounded-full bg-[var(--primary)] text-white">
+                  <span className="grid size-4 place-items-center rounded-full bg-[var(--primary)] text-[var(--primary-foreground)]">
                     <CheckCircle2 className="size-3.5" />
                   </span>
                 )}

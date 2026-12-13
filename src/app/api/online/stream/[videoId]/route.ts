@@ -16,13 +16,19 @@ interface RouteContext {
   params: Promise<{ videoId: string }>;
 }
 
-async function openUpstream(url: string, range: string | null, method: "GET" | "HEAD", signal: AbortSignal) {
+async function openUpstream(url: string, range: string | null, headOnly: boolean, signal: AbortSignal) {
   const headers: Record<string, string> = {
     "User-Agent": UPSTREAM_UA,
     "Accept-Encoding": "identity",
   };
-  if (range) headers.Range = range;
-  return fetch(url, { method, headers, signal });
+  // googlevideo.com URLs are signed for GET and reject HEAD with 403; probe with
+  // a 1-byte GET range instead and cancel the body immediately.
+  if (headOnly) {
+    headers.Range = range || "bytes=0-0";
+  } else if (range) {
+    headers.Range = range;
+  }
+  return fetch(url, { method: "GET", headers, signal });
 }
 
 async function handleStream(request: NextRequest, context: RouteContext, headOnly: boolean) {
@@ -35,7 +41,6 @@ async function handleStream(request: NextRequest, context: RouteContext, headOnl
   }
 
   const range = request.headers.get("range");
-  const method = headOnly ? "HEAD" : "GET";
   let videoId = rawVideoId;
 
   try {
@@ -51,9 +56,9 @@ async function handleStream(request: NextRequest, context: RouteContext, headOnl
     }
 
     let stream = await resolveYouTubeStream(videoId);
-    let upstream = await openUpstream(stream.url, range, method, request.signal);
+    let upstream = await openUpstream(stream.url, range, headOnly, request.signal);
 
-    if (upstream.status === 403 || upstream.status === 410 || upstream.status === 404) {
+    for (let retry = 0; retry < 2 && (upstream.status === 403 || upstream.status === 410 || upstream.status === 404); retry++) {
       try {
         await upstream.body?.cancel();
       } catch {
@@ -61,7 +66,7 @@ async function handleStream(request: NextRequest, context: RouteContext, headOnl
       }
       invalidateYouTubeStream(videoId);
       stream = await resolveYouTubeStream(videoId, { forceRefresh: true, skipClient: stream.client });
-      upstream = await openUpstream(stream.url, range, method, request.signal);
+      upstream = await openUpstream(stream.url, range, headOnly, request.signal);
     }
 
     if (!upstream.ok && upstream.status !== 206) {
@@ -70,15 +75,29 @@ async function handleStream(request: NextRequest, context: RouteContext, headOnl
       } catch {
         /* ignore */
       }
+      log.warn("online stream upstream error", { videoId, status: upstream.status, client: stream.client });
       return NextResponse.json({ error: `Flux audio indisponible (HTTP ${upstream.status})` }, { status: 502 });
     }
 
     const headers = new Headers();
     headers.set("Content-Type", upstream.headers.get("content-type") || stream.mime || "audio/mp4");
-    const len = upstream.headers.get("content-length");
-    if (len) headers.set("Content-Length", len);
-    const contentRange = upstream.headers.get("content-range");
-    if (contentRange) headers.set("Content-Range", contentRange);
+    if (headOnly) {
+      const cr = upstream.headers.get("content-range");
+      const total = cr?.match(/\/(\d+)$/)?.[1];
+      if (total) {
+        headers.set("Content-Length", total);
+      } else if (upstream.status === 200) {
+        const len = upstream.headers.get("content-length");
+        if (len) headers.set("Content-Length", len);
+      } else if (stream.contentLength && stream.contentLength > 0) {
+        headers.set("Content-Length", String(stream.contentLength));
+      }
+    } else {
+      const len = upstream.headers.get("content-length");
+      if (len) headers.set("Content-Length", len);
+      const contentRange = upstream.headers.get("content-range");
+      if (contentRange) headers.set("Content-Range", contentRange);
+    }
     headers.set("Accept-Ranges", upstream.headers.get("accept-ranges") || "bytes");
     headers.set("Cache-Control", "private, max-age=300");
     headers.set("X-Content-Type-Options", "nosniff");
@@ -89,7 +108,7 @@ async function handleStream(request: NextRequest, context: RouteContext, headOnl
       } catch {
         /* ignore */
       }
-      return new NextResponse(null, { status: upstream.status, headers });
+      return new NextResponse(null, { status: 200, headers });
     }
 
     return new NextResponse(upstream.body, { status: upstream.status, headers });

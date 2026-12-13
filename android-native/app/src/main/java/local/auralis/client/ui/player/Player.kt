@@ -309,7 +309,17 @@ fun FullscreenPlayer(
                 Column(Modifier.weight(1f)) {
                     Text(track.title, color = colors.foreground, style = AMType.Title2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(2.dp))
-                    Text(track.displayArtist, color = colors.accent, style = AMType.Title3, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        track.displayArtist,
+                        color = colors.accent,
+                        style = AMType.Title3,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = track.primaryArtistHash?.let { ah ->
+                            Modifier.clickable { vm.navigate(local.auralis.client.ui.ViewId.ARTIST, ah) }
+                        } ?: Modifier,
+                    )
                 }
                 IconAction(Icons.Filled.Share, tr("player.share"), tint = colors.textMuted, iconSize = 22) { vm.shareTrack(track) }
                 IconAction(

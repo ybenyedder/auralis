@@ -36,7 +36,12 @@ async function createSession() {
 let sessionPromise: Promise<InnertubeSession> | null = null;
 
 function getSession(): Promise<InnertubeSession> {
-  if (!sessionPromise) sessionPromise = createSession();
+  if (!sessionPromise) {
+    sessionPromise = createSession().catch((err) => {
+      sessionPromise = null;
+      throw err;
+    });
+  }
   return sessionPromise;
 }
 
@@ -129,12 +134,20 @@ export function collectSearchHits(videos: unknown, limit: number): YouTubeHit[] 
 /** YouTube search (videos only). Throws on engine failure — callers map the
  *  error to their own user-facing wording. */
 export async function youtubeSearch(query: string, limit: number): Promise<YouTubeHit[]> {
-  const yt = await getSession();
+  let yt: InnertubeSession;
+  let search: Awaited<ReturnType<InnertubeSession["search"]>>;
+  try {
+    yt = await getSession();
+    search = await yt.search(query, { type: "video" });
+  } catch {
+    resetSession();
+    yt = await getSession();
+    search = await yt.search(query, { type: "video" });
+  }
   const extract = (res: { videos?: unknown; results?: unknown }) => {
     const fromVideos = collectSearchHits(res.videos, limit);
     return fromVideos.length > 0 ? fromVideos : collectSearchHits(res.results, limit);
   };
-  const search = await yt.search(query, { type: "video" });
   const hits = extract(search);
   if (hits.length > 0) return hits;
 

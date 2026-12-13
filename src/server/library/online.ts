@@ -66,21 +66,26 @@ function stableHash(input: string): string {
   return (h >>> 0).toString(16).padStart(8, "0");
 }
 
+export function onlineArtistHash(artist: string): string {
+  return `yt-ar:${stableHash(artist.toLowerCase())}`;
+}
+
 export function parseOnlineMeta(rawTitle: string, uploader?: string, explicitArtist?: string): { title: string; artist: string } {
   const cleaned = cleanTitle(rawTitle).trim() || rawTitle.trim();
+  const cleanExplicit = explicitArtist?.trim().replace(/\s*-\s*Topic$/i, "").trim() || "";
   const split = splitArtistTitle(cleaned);
   if (split) {
     return {
       title: split.title,
-      artist: explicitArtist?.trim() || split.artist,
+      artist: cleanExplicit || split.artist,
     };
   }
-  const fallbackArtist = (explicitArtist || uploader || "YouTube").replace(/\s*-\s*Topic$/i, "").trim() || "YouTube";
+  const fallbackArtist = (cleanExplicit || uploader || "YouTube").replace(/\s*-\s*Topic$/i, "").trim() || "YouTube";
   return { title: cleaned, artist: fallbackArtist };
 }
 
 export function mapOnlineRowToTrack(row: OnlineTrackRow): Track {
-  const artisthash = `yt-ar:${stableHash(row.artist.toLowerCase())}`;
+  const artisthash = onlineArtistHash(row.artist);
   const albumhash = `yt-al:${stableHash(`${row.album.toLowerCase()}::${row.artist.toLowerCase()}`)}`;
   const artistRef: Artist = { artisthash, name: row.artist };
   return {

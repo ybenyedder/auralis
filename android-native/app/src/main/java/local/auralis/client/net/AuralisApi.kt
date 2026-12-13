@@ -229,15 +229,15 @@ class AuralisApi {
         }.getOrDefault(SearchResult.EMPTY)
     }
 
-    /** Local search + downloadable YouTube hits (server JS YouTube engine).
-     *  online.enabled is false when the server has downloads disabled — callers
+    /** Local search + streaming YouTube hits (server JS YouTube engine).
+     *  online.enabled is false when the server has online streaming disabled — callers
      *  hide the section then. Best-effort: offline/old servers get an empty result. */
-    suspend fun searchOnline(query: String): Pair<Boolean, List<OnlineTrack>> = withContext(Dispatchers.IO) {
+    suspend fun searchOnline(query: String, limit: Int = 8): Pair<Boolean, List<OnlineTrack>> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext false to emptyList()
         runCatching {
             val url = ("$base/api/search".toHttpUrlOrNull() ?: return@runCatching false to emptyList()).newBuilder()
                 .addQueryParameter("q", query)
-                .addQueryParameter("limit", "8")
+                .addQueryParameter("limit", limit.coerceIn(1, 50).toString())
                 .addQueryParameter("online", "1")
                 .build()
             client.newCall(authed(Request.Builder().url(url).get())).execute().use { resp ->

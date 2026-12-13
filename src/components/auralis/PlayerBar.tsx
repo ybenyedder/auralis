@@ -154,7 +154,7 @@ export function PlayerBar() {
             onClick={togglePlay}
             disabled={!currentTrack}
             aria-label={isPlaying ? t("player.pause", "Pause") : t("player.play", "Lecture")}
-            className="grid h-10 w-10 place-items-center rounded-full bg-[var(--primary)] text-white transition-transform duration-100 hover:scale-105 active:scale-100 disabled:opacity-30 disabled:hover:scale-100"
+            className="grid h-10 w-10 place-items-center rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] transition-transform duration-100 hover:scale-105 active:scale-100 disabled:opacity-30 disabled:hover:scale-100"
           >
             {isPlaying
               ? <Pause className="size-[18px] fill-current" />
@@ -474,7 +474,7 @@ function SleepPopover({ active, minutes, remaining, afterTrackActive, onPick, on
             onClick={() => onPick(m)}
             className={cn(
               "rounded-xl py-1.5 text-[12px] font-semibold transition-colors",
-              active && !afterTrackActive && minutes === m ? "bg-[var(--primary)] text-white" : "bg-[var(--surface-3)] text-foreground hover:bg-[var(--accent)]"
+              active && !afterTrackActive && minutes === m ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "bg-[var(--surface-3)] text-foreground hover:bg-[var(--accent)]"
             )}
           >
             {m}m
@@ -485,7 +485,7 @@ function SleepPopover({ active, minutes, remaining, afterTrackActive, onPick, on
         onClick={onAfterTrack}
         className={cn(
           "mt-1 w-full rounded-xl py-1.5 text-[11.5px] font-semibold transition-colors",
-          afterTrackActive ? "bg-[var(--primary)] text-white" : "bg-[var(--surface-3)] text-foreground hover:bg-[var(--accent)]"
+          afterTrackActive ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "bg-[var(--surface-3)] text-foreground hover:bg-[var(--accent)]"
         )}
       >
         {t("player.endOfTrack", "Fin du titre")}

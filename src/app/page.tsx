@@ -36,6 +36,7 @@ const AlbumDetail = dynamic(() => import("@/components/auralis/views/DetailView"
 const ArtistDetail = dynamic(() => import("@/components/auralis/views/DetailView").then((m) => m.ArtistDetail), { ssr: false });
 const PlaylistDetail = dynamic(() => import("@/components/auralis/views/DetailView").then((m) => m.PlaylistDetail), { ssr: false });
 const SettingsView = dynamic(() => import("@/components/auralis/views/DetailView").then((m) => m.SettingsView), { ssr: false });
+import { useSync } from "@/store/sync";
 import { useLibrary, useLibraryStore } from "@/store/library";
 import { ensureAudioGraph, resumeAudioGraph, setGraphGain, dbToGain, fadeInGain } from "@/lib/auralis/audioGraph";
 import { useStats } from "@/store/stats";
@@ -101,6 +102,7 @@ function AuralisShell() {
   const mainRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const lastFadedTrack = useRef<string | null>(null);
+  const playGenRef = useRef(0);
   // Direction of the last committed tab swipe ("next" = towards Rechercher,
   // "prev" = towards Accueil). Set by useTabSwipe on commit so the incoming
   // view slides in from the matching side; cleared after the animation window
@@ -200,10 +202,30 @@ function AuralisShell() {
     armSentinel();
     const onPopState = () => {
       const s = usePlayer.getState();
-      if (s.fullscreenPlayer) {
+      const syncState = useSync.getState();
+      if (s.contextMenu.open) {
+        s.closeContextMenu();
+      } else if (s.commandOpen) {
+        s.setCommandOpen(false);
+      } else if (s.helpOpen) {
+        s.setHelpOpen(false);
+      } else if (syncState.remoteLyricsOpen) {
+        syncState.setRemoteLyricsOpen(false);
+      } else if (s.visualizerOpen) {
+        s.closeVisualizer();
+      } else if (s.fullscreenPlayer) {
         s.closeFullscreenPlayer();
+      } else if (s.lyricsOpen) {
+        s.toggleLyrics();
+      } else if (s.queueOpen) {
+        s.toggleQueue();
+      } else if (s.selectionMode) {
+        s.exitSelection();
       } else if (s.navHistory.length > 0) {
         s.back();
+      } else if (s.view.view !== "home") {
+        // Return to home without pushing the current view onto navHistory.
+        usePlayer.setState({ view: { view: "home" }, fullscreenPlayer: false });
       } else {
         return; // nothing to pop — let the back gesture leave the app
       }
@@ -213,17 +235,35 @@ function AuralisShell() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  // Re-arm the sentinel whenever in-app history exists but the browser buffer
-  // was spent (a Back pressed at root consumed it, then the user navigated
-  // deeper): without this, the next Back would exit despite a stack to pop.
+  // Re-arm the sentinel whenever any overlay, non-home view, or in-app history
+  // exists but the browser buffer was spent (e.g. a Back pressed at root
+  // consumed it, then the user navigated or opened an overlay).
   const navDepth = usePlayer((s) => s.navHistory.length);
   const fullscreen = usePlayer((s) => s.fullscreenPlayer);
+  const commandOpen = usePlayer((s) => s.commandOpen);
+  const queueOpen = usePlayer((s) => s.queueOpen);
+  const contextMenuOpen = usePlayer((s) => s.contextMenu.open);
+  const helpOpen = usePlayer((s) => s.helpOpen);
+  const selectionMode = usePlayer((s) => s.selectionMode);
+  const remoteLyricsOpen = useSync((s) => s.remoteLyricsOpen);
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if ((navDepth > 0 || fullscreen) && !(window.history.state as { auralis?: boolean } | null)?.auralis) {
+    const hasBackTarget =
+      navDepth > 0 ||
+      view.view !== "home" ||
+      fullscreen ||
+      commandOpen ||
+      lyricsOpen ||
+      queueOpen ||
+      visualizerOpen ||
+      contextMenuOpen ||
+      helpOpen ||
+      selectionMode ||
+      remoteLyricsOpen;
+    if (hasBackTarget && !(window.history.state as { auralis?: boolean } | null)?.auralis) {
       window.history.pushState({ auralis: true }, "");
     }
-  }, [navDepth, fullscreen]);
+  }, [navDepth, view.view, fullscreen, commandOpen, lyricsOpen, queueOpen, visualizerOpen, contextMenuOpen, helpOpen, selectionMode, remoteLyricsOpen]);
 
   // Desktop (Electron) OS media keys → transport controls.
   useEffect(() => {
@@ -368,16 +408,19 @@ function AuralisShell() {
 
     const trackSrc = currentTrack?.filepath ? api.streamUrl(currentTrack.filepath) : null;
     if (!trackSrc || !currentTrack) {
+      playGenRef.current += 1;
       audio.pause();
       audio.removeAttribute("src");
       audio.dataset.trackhash = "";
+      audio.dataset.playGen = String(playGenRef.current);
       return;
     }
 
     if (audio.dataset.trackhash !== currentTrack.trackhash) {
-      audio.src = trackSrc;
-      audio.load();
+      playGenRef.current += 1;
       audio.dataset.trackhash = currentTrack.trackhash;
+      audio.dataset.playGen = String(playGenRef.current);
+      audio.src = trackSrc;
     }
 
     if (isPlaying) {
@@ -386,14 +429,46 @@ function AuralisShell() {
       ensureAudioGraph(audio);
       resumeAudioGraph();
       // Rapid track switches abort the previous play() — that rejection is
-      // expected, not a real failure, so don't toast on AbortError. Any other
-      // rejection (autoplay blocked, decode failure) means we are NOT playing, so
-      // flip the store back to paused to keep the UI honest with the element.
+      // expected, not a real failure, so don't toast on AbortError or stale
+      // rejections from a track the user has already switched away from.
+      const expectedHash = currentTrack.trackhash;
+      const expectedGen = playGenRef.current;
+      const failPlay = (err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        const cur = usePlayer.getState();
+        if (playGenRef.current !== expectedGen || cur.currentTrack?.trackhash !== expectedHash || !cur.isPlaying) return;
+        console.warn("[Auralis] audio.play() rejected:", err);
+        usePlayer.setState({ isPlaying: false });
+        notify(translate(cur.locale, "toast.audioUnavailable"), { tone: "error" });
+      };
       audio.play().catch((err: unknown) => {
-        if (!(err instanceof DOMException) || err.name !== "AbortError") {
-          usePlayer.setState({ isPlaying: false });
-          notify(translate(usePlayer.getState().locale, "toast.audioUnavailable"), { tone: "error" });
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (playGenRef.current !== expectedGen || usePlayer.getState().currentTrack?.trackhash !== expectedHash) return;
+        // If the browser rejected before metadata/stream buffered (and not autoplay-blocked),
+        // wait once for canplay instead of immediately failing on slow/cold streams.
+        if ((!(err instanceof DOMException) || err.name !== "NotAllowedError") && audio.readyState < 2) {
+          let settled = false;
+          const cleanup = () => {
+            audio.removeEventListener("canplay", onCanPlay);
+            clearTimeout(timer);
+          };
+          const onCanPlay = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (playGenRef.current !== expectedGen || usePlayer.getState().currentTrack?.trackhash !== expectedHash || !usePlayer.getState().isPlaying) return;
+            audio.play().catch(failPlay);
+          };
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            failPlay(err);
+          }, 4000);
+          audio.addEventListener("canplay", onCanPlay, { once: true });
+          return;
         }
+        failPlay(err);
       });
     } else {
       audio.pause();
@@ -557,28 +632,35 @@ function AuralisShell() {
       endedHash = accumHash;
       state.playNext();
     };
+    let errorSkipTimer: ReturnType<typeof setTimeout> | null = null;
     const onError = () => {
       // Clearing src on teardown and aborted loads fire a synthetic error — only
       // act on a genuine media failure on a real source.
       if (!audio.getAttribute("src")) return;
       if (audio.error && audio.error.code === audio.error.MEDIA_ERR_ABORTED) return;
       const state = usePlayer.getState();
-      consecutiveErrors += 1;
-      // A dead source (moved/deleted file, 404) must not freeze the queue: skip to
-      // the next track. Stop after roughly a full lap of failures so a wholly
-      // broken library can't spin the queue forever.
-      if (consecutiveErrors === 1) state.notify(translate(state.locale, "toast.trackUnreadable"), { tone: "error" });
-      if (consecutiveErrors >= Math.max(3, state.shuffledQueue.length)) {
-        usePlayer.setState({ isPlaying: false });
-        state.notify(translate(state.locale, "toast.playbackImpossible"), { tone: "error" });
-        return;
-      }
-      // A dead source isn't a user skip. Mark the track that actually errored (the
-      // current one) — accumHash can still point at the PREVIOUS track when a freshly
-      // selected file fails before its first timeupdate, and that previous track's
-      // genuine skip must NOT be suppressed.
-      endedHash = state.currentTrack?.trackhash ?? accumHash;
-      state.playNext();
+      if (!state.isPlaying || !state.currentTrack) return;
+      if (audio.dataset.trackhash !== state.currentTrack.trackhash) return;
+      const erroredHash = state.currentTrack.trackhash;
+      const erroredGen = audio.dataset.playGen;
+      if (errorSkipTimer) clearTimeout(errorSkipTimer);
+      // Debounce slightly so a rapid track switch that aborts an in-flight load
+      // does not cascade into skipping subsequent tracks.
+      errorSkipTimer = setTimeout(() => {
+        errorSkipTimer = null;
+        const curState = usePlayer.getState();
+        if (!curState.isPlaying || curState.currentTrack?.trackhash !== erroredHash) return;
+        if (audio.dataset.playGen !== erroredGen) return;
+        consecutiveErrors += 1;
+        if (consecutiveErrors === 1) curState.notify(translate(curState.locale, "toast.trackUnreadable"), { tone: "error" });
+        if (consecutiveErrors >= Math.max(3, curState.shuffledQueue.length)) {
+          usePlayer.setState({ isPlaying: false });
+          curState.notify(translate(curState.locale, "toast.playbackImpossible"), { tone: "error" });
+          return;
+        }
+        endedHash = erroredHash;
+        curState.playNext();
+      }, 150);
     };
 
     // Background-suspend recovery: a mobile WebView (esp. MIUI/HyperOS) can freeze
@@ -617,6 +699,7 @@ function AuralisShell() {
     audio.addEventListener("loadedmetadata", onLoadedMeta);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      if (errorSkipTimer) clearTimeout(errorSkipTimer);
       audio.removeEventListener("timeupdate", onTimeUpdate);
       audio.removeEventListener("durationchange", onDurationChange);
       audio.removeEventListener("ended", onEnded);

@@ -360,6 +360,7 @@ object Messages {
         // ---- detail views ---------------------------------------------------
         "detail.tracksAndDuration" to "{count} titres · {duration}",
         "detail.popular" to "Populaire",
+        "detail.allTracks" to "Tous les titres",
         "detail.discography" to "Discographie",
         "detail.collabBadge" to "Collaboratif · de {owner}",
         "detail.someone" to "un membre",
@@ -1009,6 +1010,7 @@ object Messages {
         // ---- detail views ---------------------------------------------------
         "detail.tracksAndDuration" to "{count} tracks · {duration}",
         "detail.popular" to "Popular",
+        "detail.allTracks" to "All songs",
         "detail.discography" to "Discography",
         "detail.collabBadge" to "Collaborative · by {owner}",
         "detail.someone" to "a member",

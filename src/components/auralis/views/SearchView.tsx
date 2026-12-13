@@ -678,7 +678,7 @@ function OnlineRow({
         {/* Same-origin thumbnail proxy — instant, cached, CSP-clean */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={`/api/online/art/${encodeURIComponent(result.videoId)}`}
+          src={api.assetUrl(`/api/online/art/${encodeURIComponent(result.videoId)}`)}
           alt=""
           loading="lazy"
           className="h-full w-full object-cover"
@@ -698,7 +698,19 @@ function OnlineRow({
           {result.title}
         </p>
         <p className="truncate text-[12px] font-semibold text-muted-foreground">
-          {displayArtist} · {formatDuration(result.duration)}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const lower = displayArtist.toLowerCase();
+              const local = useLibraryStore.getState().artists.find((a) => a.name.toLowerCase() === lower);
+              usePlayer.getState().navigate("artist", local ? local.artisthash : `yt-ar:${lower}`);
+            }}
+            className="hover:text-foreground hover:underline focus:outline-none"
+          >
+            {displayArtist}
+          </button>{" "}
+          · {formatDuration(result.duration)}
         </p>
       </div>
       <button

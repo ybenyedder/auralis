@@ -94,7 +94,7 @@ export function downloadsDir(): string {
 
 // ---- online search ----------------------------------------------------------
 
-const searchCache = new Map<string, { at: number; results: OnlineResult[] }>();
+const searchCache = new Map<string, { at: number; limit: number; results: OnlineResult[] }>();
 const SEARCH_CACHE_MS = 10 * 60 * 1000;
 const MAX_DURATION_S = 15 * 60; // skip uploads longer than 15 min (mixes, podcasts)
 
@@ -120,13 +120,13 @@ export async function onlineSearch(
   opts?: { bypassDownloadGate?: boolean },
 ): Promise<{ enabled: boolean; results: OnlineResult[]; error?: string }> {
   const trimmed = query.trim();
-  if (!trimmed) return { enabled: downloadsEnabled(), results: [] };
+  if (!trimmed) return { enabled: Boolean(opts?.bypassDownloadGate) || downloadsEnabled(), results: [] };
   if (!opts?.bypassDownloadGate && !downloadsEnabled()) {
     return { enabled: false, results: [], error: "Téléchargement désactivé sur ce serveur" };
   }
 
   const cached = searchCache.get(trimmed.toLowerCase());
-  if (cached && Date.now() - cached.at < SEARCH_CACHE_MS) {
+  if (cached && Date.now() - cached.at < SEARCH_CACHE_MS && (cached.limit >= limit || cached.results.length >= limit)) {
     return { enabled: true, results: cached.results.slice(0, limit) };
   }
 
@@ -152,7 +152,7 @@ export async function onlineSearch(
   if (results.length === 0 && unknownDurationFallback.length > 0) {
     results.push(...unknownDurationFallback.slice(0, limit));
   }
-  searchCache.set(trimmed.toLowerCase(), { at: Date.now(), results });
+  searchCache.set(trimmed.toLowerCase(), { at: Date.now(), limit, results });
   // Bound the cache so a long-lived server doesn't grow it forever.
   if (searchCache.size > 200) {
     const oldest = [...searchCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 100);

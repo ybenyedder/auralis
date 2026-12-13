@@ -158,16 +158,44 @@ fun AlbumDetail(vm: AppViewModel, ui: UiState, albumhash: String) {
 fun ArtistDetail(vm: AppViewModel, ui: UiState, artisthash: String) {
     val colors = LocalAuralis.current
     val artist = remember(ui.artists, artisthash) { ui.artists.find { it.artisthash == artisthash } }
+    val resolvedName = remember(artist, ui.tracks, ui.albums, ui.onlineResults, artisthash) {
+        artist?.name?.takeIf { it.isNotBlank() }
+            ?: ui.tracks.firstNotNullOfOrNull { t ->
+                t.artists.find { it.artisthash == artisthash }?.name
+                    ?: t.displayArtist.takeIf { t.primaryArtistHash == artisthash && it.isNotBlank() }
+            }
+            ?: ui.albums.firstNotNullOfOrNull { a -> a.albumartists.find { it.artisthash == artisthash }?.name }
+            ?: ui.onlineResults.find { "yt-ar:${it.displayArtist.lowercase()}" == artisthash }?.displayArtist
+            ?: artisthash.takeIf { it.startsWith("yt-ar:") }?.removePrefix("yt-ar:")?.trim()?.takeIf { it.isNotBlank() }
+    }
+    val shouldFetchOnline = resolvedName != null && (ui.onlineEnabled || artisthash.startsWith("yt-ar:") || artist == null)
+    androidx.compose.runtime.LaunchedEffect(artisthash, resolvedName, shouldFetchOnline) {
+        if (shouldFetchOnline && resolvedName != null) {
+            vm.loadArtistOnline(artisthash, resolvedName)
+        }
+    }
+    val onlineForArtist = if (ui.artistOnlineHash == artisthash) ui.artistOnlineTracks else emptyList()
     // Matching every track's artist list + every album's artist list walks the whole
     // library twice — derive off the main thread (see derivedAsync in Screens.kt).
-    val derived = derivedAsync(ui.tracks, ui.albums, ui.playCounts, artisthash, initial = ArtistDetailDerived.EMPTY) {
-        val artistTracks = ui.tracks.filter {
-            it.primaryArtistHash == artisthash || it.artists.any { a -> a.artisthash == artisthash }
+    val derived = derivedAsync(ui.tracks, ui.albums, ui.playCounts, onlineForArtist, artisthash, resolvedName, initial = ArtistDetailDerived.EMPTY) {
+        val localTracks = ui.tracks.filter {
+            it.primaryArtistHash == artisthash ||
+                it.artists.any { a -> a.artisthash == artisthash } ||
+                (artist == null && !resolvedName.isNullOrBlank() &&
+                    (it.displayArtist.equals(resolvedName, ignoreCase = true) ||
+                        it.artists.any { a -> a.name.equals(resolvedName, ignoreCase = true) }))
         }
+        val seenHashes = localTracks.mapTo(HashSet()) { it.trackhash }
+        val seenTitles = localTracks.mapTo(HashSet()) { "${it.title.trim().lowercase()}::${it.displayArtist.trim().lowercase()}" }
+        val extraOnline = onlineForArtist.filter { t ->
+            seenHashes.add(t.trackhash) &&
+                seenTitles.add("${t.title.trim().lowercase()}::${t.displayArtist.trim().lowercase()}")
+        }
+        val allTracks = localTracks + extraOnline
         ArtistDetailDerived(
-            tracks = artistTracks,
+            tracks = allTracks,
             albums = ui.albums.filter { it.albumartists.any { a -> a.artisthash == artisthash } },
-            top = artistTracks.sortedByDescending { ui.playCounts[it.trackhash] ?: it.playcount }.take(8),
+            top = allTracks.sortedByDescending { ui.playCounts[it.trackhash] ?: it.playcount }.take(8),
         )
     }
     val tracks = derived.tracks
@@ -182,10 +210,10 @@ fun ArtistDetail(vm: AppViewModel, ui: UiState, artisthash: String) {
         item {
             DetailHero(seed = artisthash, centered = true) {
                 Box(Modifier.shadow(18.dp, CircleShape, clip = false)) {
-                    CoverArt(artist?.image, artisthash, Modifier.size(150.dp).clip(CircleShape))
+                    CoverArt(artist?.image ?: tracks.firstOrNull()?.image, artisthash, Modifier.size(150.dp).clip(CircleShape))
                 }
                 Spacer(Modifier.height(14.dp))
-                Text(artist?.name ?: tr("mobile.artist"), style = AMType.Title1, color = colors.foreground)
+                Text(resolvedName ?: tr("mobile.artist"), style = AMType.Title1, color = colors.foreground)
                 Text(tr("ctx.albumsAndTracks", params = mapOf("albums" to albums.size, "tracks" to tracks.size)), color = colors.textMuted, style = Type.Label)
                 Spacer(Modifier.height(16.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -201,9 +229,12 @@ fun ArtistDetail(vm: AppViewModel, ui: UiState, artisthash: String) {
                 }
             }
         }
+        if (ui.artistOnlineLoading && ui.artistOnlineHash == artisthash && tracks.isEmpty()) {
+            item { local.auralis.client.ui.components.SkeletonRows(4) }
+        }
         if (top.isNotEmpty()) {
             item { local.auralis.client.ui.components.SectionHeader(tr("detail.popular")) }
-            itemsIndexed(top, key = { i, t -> "${t.trackhash}#$i" }) { idx, t ->
+            itemsIndexed(top, key = { i, t -> "top-${t.trackhash}#$i" }) { idx, t ->
                 TrackRow(
                     t, index = idx, isCurrent = t.trackhash == current, isPlaying = playback.isPlaying,
                     isFavorite = ui.favorites.contains(t.trackhash),
@@ -219,6 +250,20 @@ fun ArtistDetail(vm: AppViewModel, ui: UiState, artisthash: String) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(albums, key = { it.albumhash }) { a -> AlbumCard(a, onLongPress = { vm.openAlbumMenu(a) }) { vm.navigate(ViewId.ALBUM, a.albumhash) } }
                 }
+            }
+        }
+        if (tracks.size > top.size) {
+            item {
+                Spacer(Modifier.height(16.dp))
+                local.auralis.client.ui.components.SectionHeader(tr("detail.allTracks"))
+            }
+            itemsIndexed(tracks, key = { i, t -> "all-${t.trackhash}#$i" }) { idx, t ->
+                TrackRow(
+                    t, index = idx, isCurrent = t.trackhash == current, isPlaying = playback.isPlaying,
+                    isFavorite = ui.favorites.contains(t.trackhash),
+                    onClick = { vm.playTrack(t, tracks, idx, from = "artist:$artisthash") },
+                    onToggleFavorite = { vm.toggleFavorite(t.trackhash) }, onMore = { vm.openTrackMenu(t) },
+                )
             }
         }
     }

@@ -48,7 +48,7 @@ export default function ErrorBoundary({
       <button
         type="button"
         onClick={reset}
-        className="mt-1 inline-flex items-center gap-2 rounded-full bg-[var(--primary)] px-5 py-2.5 text-[14px] font-semibold text-white transition-transform active:scale-95"
+        className="mt-1 inline-flex items-center gap-2 rounded-full bg-[var(--primary)] px-5 py-2.5 text-[14px] font-semibold text-[var(--primary-foreground)] transition-transform active:scale-95"
       >
         Réessayer
       </button>

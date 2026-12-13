@@ -10,6 +10,7 @@
 // ============================================================================
 
 import { getDb } from "../db";
+import { onlineArtistHash } from "../library/online";
 import { featureVector, recoMood, type FeatureVector, type MonthlyRecap, type MoodShare } from "@/lib/auralis/reco";
 import { moodById } from "@/lib/auralis/mood";
 
@@ -97,16 +98,25 @@ function monthRows(userId: number, key: string): MonthRow[] {
   const [y, m] = key.split("-").map(Number);
   const start = new Date(y, m - 1, 1).getTime();
   const end = new Date(y, m, 1).getTime();
-  return getDb()
+  const rows = getDb()
     .prepare(
-      `SELECT pe.trackhash, pe.ratio, t.mood, t.genre, t.energy, t.bpm, t.duration,
-              t.artisthash, t.artist, t.albumartist
+      `SELECT pe.trackhash, pe.ratio, t.mood, t.genre, t.energy, t.bpm,
+              COALESCE(t.duration, o.duration, 0) AS duration,
+              t.artisthash, COALESCE(t.artist, o.artist) AS artist, t.albumartist
        FROM play_events pe
-       JOIN tracks t ON t.trackhash = pe.trackhash
+       LEFT JOIN tracks t ON t.trackhash = pe.trackhash
+       LEFT JOIN online_tracks o ON o.trackhash = pe.trackhash
        WHERE pe.user_id = ? AND pe.kind = 'complete'
-         AND pe.played_at >= ? AND pe.played_at < ?`,
+         AND pe.played_at >= ? AND pe.played_at < ?
+         AND (t.trackhash IS NOT NULL OR o.trackhash IS NOT NULL)`,
     )
     .all(userId, start, end) as MonthRow[];
+  for (const r of rows) {
+    if (!r.artisthash && r.artist) {
+      r.artisthash = onlineArtistHash(r.artist);
+    }
+  }
+  return rows;
 }
 
 interface Aggregated {

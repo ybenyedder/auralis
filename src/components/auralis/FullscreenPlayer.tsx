@@ -455,7 +455,7 @@ export function FullscreenPlayer() {
           onClick={togglePlay}
           onPointerDown={(e) => { if (e.pointerType === "touch") hapticTick(); }}
           aria-label={isPlaying ? t("player.pause", "Pause") : t("player.play", "Lecture")}
-          className="grid h-16 w-16 place-items-center rounded-full bg-[var(--primary)] text-white transition-transform active:scale-90"
+          className="grid h-16 w-16 place-items-center rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] transition-transform active:scale-90"
         >
           {isPlaying ? (
             <svg viewBox="0 0 24 24" fill="currentColor" className="size-8" xmlns="http://www.w3.org/2000/svg">
@@ -570,7 +570,7 @@ export function FullscreenPlayer() {
                     className={cn(
                       "rounded-lg py-2.5 text-[13px] font-semibold transition-all active:scale-95",
                       sleepTimer.active && !sleepTimer.endOfTrack && sleepTimer.minutes === m
-                        ? "bg-[var(--primary)] text-white"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "bg-[var(--surface-3)] text-foreground"
                     )}
                   >
@@ -582,7 +582,7 @@ export function FullscreenPlayer() {
                 onClick={() => { sleepAfterTrack(); setSleepSheetOpen(false); }}
                 className={cn(
                   "mt-2 w-full rounded-lg py-2.5 text-[13px] font-semibold transition-all active:scale-95",
-                  sleepTimer.endOfTrack ? "bg-[var(--primary)] text-white" : "bg-[var(--surface-3)] text-foreground"
+                  sleepTimer.endOfTrack ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "bg-[var(--surface-3)] text-foreground"
                 )}
               >
                 {t("player.endOfTrack", "Fin du titre")}

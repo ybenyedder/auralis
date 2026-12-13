@@ -56,7 +56,7 @@ export function MoodRecapPanel() {
                 className={cn(
                   "shrink-0 rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors",
                   m === selectedMonth
-                    ? "bg-primary text-white"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "matte-panel text-muted-foreground hover:text-foreground",
                 )}
               >

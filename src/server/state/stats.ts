@@ -81,13 +81,25 @@ export function getListeningStats(userId: number): ListeningStats {
     playsByDay.push({ day: key, count });
   }
 
-  // Listening time = sum of played track durations (joined to the catalogue).
+  // Listening time = sum of played track durations (local or online catalogue).
   const weekSince = Date.now() - 7 * 86_400_000;
   const weekListeningSeconds = (db
-    .prepare("SELECT COALESCE(SUM(t.duration), 0) AS s FROM play_events pe JOIN tracks t ON t.trackhash = pe.trackhash WHERE pe.user_id = ? AND pe.kind = 'complete' AND pe.played_at >= ?")
+    .prepare(
+      `SELECT COALESCE(SUM(COALESCE(t.duration, o.duration, 0)), 0) AS s
+       FROM play_events pe
+       LEFT JOIN tracks t ON t.trackhash = pe.trackhash
+       LEFT JOIN online_tracks o ON o.trackhash = pe.trackhash
+       WHERE pe.user_id = ? AND pe.kind = 'complete' AND pe.played_at >= ?`,
+    )
     .get(userId, weekSince) as { s: number }).s;
   const totalListeningSeconds = (db
-    .prepare("SELECT COALESCE(SUM(t.duration), 0) AS s FROM play_events pe JOIN tracks t ON t.trackhash = pe.trackhash WHERE pe.user_id = ? AND pe.kind = 'complete'")
+    .prepare(
+      `SELECT COALESCE(SUM(COALESCE(t.duration, o.duration, 0)), 0) AS s
+       FROM play_events pe
+       LEFT JOIN tracks t ON t.trackhash = pe.trackhash
+       LEFT JOIN online_tracks o ON o.trackhash = pe.trackhash
+       WHERE pe.user_id = ? AND pe.kind = 'complete'`,
+    )
     .get(userId) as { s: number }).s;
 
   return { totalPlays, todayPlays, weekPlays, streak, playsByDay, weekListeningSeconds, totalListeningSeconds };

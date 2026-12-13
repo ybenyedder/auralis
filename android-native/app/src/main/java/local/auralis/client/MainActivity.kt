@@ -39,11 +39,10 @@ class MainActivity : ComponentActivity() {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        // The in-app nav stack consumes Back; at a root the system default applies
-        // (leave the app). The callback is enabled only while the stack is
-        // non-empty so the system (predictive back, enableOnBackInvokedCallback)
-        // knows when Back will actually close the app — the deprecated
-        // onBackPressed() override broke that contract.
+        // The in-app nav stack + overlays consume Back; only at HOME with an empty
+        // back stack and no open fullscreen/overlays does the system default apply
+        // (leave the app). The callback is enabled dynamically so predictive back
+        // knows when Back will actually close the app.
         val backCallback = object : OnBackPressedCallback(/* enabled = */ false) {
             override fun handleOnBackPressed() {
                 vm.back()
@@ -53,7 +52,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val ui by vm.ui.collectAsState()
-            SideEffect { backCallback.isEnabled = ui.backStack.isNotEmpty() }
+            val playback by vm.playback.collectAsState()
+            SideEffect { backCallback.isEnabled = ui.hasBackDestination(hasCurrentTrack = playback.currentId != null) }
             AppRoot(vm)
         }
 
