@@ -243,13 +243,13 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
     // Resolve artist name from library tracks, active track/queue, or albums
     // (covers online tracks whose `yt-ar:...` hash isn't in `useLibraryStore.artists`).
     let resolvedName = "";
-    let fallbackImage: string | null = null;
+    let fallbackImage: string | undefined;
     const inspectTrack = (tr: Track | null | undefined) => {
       if (!tr || resolvedName) return;
       const hit = tr.artists?.find((a) => a.artisthash === artisthash);
       if (hit?.name) {
         resolvedName = hit.name;
-        fallbackImage = tr.image ?? null;
+        fallbackImage = tr.image ?? undefined;
       }
     };
     inspectTrack(currentTrack);
@@ -270,7 +270,7 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
         const hit = al.albumartists.find((a) => a.artisthash === artisthash);
         if (hit?.name) {
           resolvedName = hit.name;
-          fallbackImage = al.image ?? null;
+          fallbackImage = al.image ?? undefined;
           break;
         }
       }
@@ -300,19 +300,20 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
   }, [artists, artisthash, tracks, albums, currentTrack, queue]);
 
   const artist = resolvedArtistInfo.artist;
+  const artistName = artist?.name;
   const effectiveHash = resolvedArtistInfo.matchedLocalHash ?? artisthash;
 
   const artistAlbums = useMemo(() => {
     const byHash = albumsOfArtistFrom(albums, effectiveHash);
-    if (byHash.length > 0 || !artist?.name) return byHash;
-    const lower = artist.name.toLowerCase();
+    if (byHash.length > 0 || !artistName) return byHash;
+    const lower = artistName.toLowerCase();
     return albums.filter((al) => al.albumartists.some((a) => a.name.toLowerCase() === lower));
-  }, [albums, effectiveHash, artist?.name]);
+  }, [albums, effectiveHash, artistName]);
 
   const localArtistTracks = useMemo(() => {
     const seen = new Set<string>();
     const out: Track[] = [];
-    const lowerName = artist?.name.toLowerCase();
+    const lowerName = artistName?.toLowerCase();
     for (const tr of tracksOfArtistFrom(tracks, effectiveHash)) {
       if (!seen.has(tr.trackhash)) {
         seen.add(tr.trackhash);
@@ -340,39 +341,45 @@ export function ArtistDetail({ artisthash }: { artisthash: string }) {
       }
     }
     return out;
-  }, [tracks, effectiveHash, artisthash, artist?.name]);
+  }, [tracks, effectiveHash, artisthash, artistName]);
 
-  const [onlineTracks, setOnlineTracks] = useState<Track[]>([]);
-  const [onlineLoading, setOnlineLoading] = useState(false);
+  const trimmedArtistName = artistName?.trim() ?? "";
+  const [onlineState, setOnlineState] = useState<{ key: string; tracks: Track[]; loading: boolean }>({
+    key: "",
+    tracks: [],
+    loading: false,
+  });
 
   useEffect(() => {
-    const artistName = artist?.name?.trim();
-    if (!artistName) {
-      setOnlineTracks([]);
-      setOnlineLoading(false);
-      return;
-    }
+    if (!trimmedArtistName) return;
     let cancelled = false;
-    setOnlineLoading(true);
-    void api
-      .get<{ online?: { enabled: boolean; results: OnlineSearchHit[] } }>(
-        `/api/search?q=${encodeURIComponent(artistName)}&online=1&limit=25`,
-      )
-      .then((res) => {
-        if (cancelled) return;
-        const hits = res?.online?.results ?? [];
-        setOnlineTracks(hits.map(onlineHitToTrack));
-        setOnlineLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setOnlineTracks([]);
-        setOnlineLoading(false);
-      });
+    const timer = setTimeout(() => {
+      setOnlineState({ key: trimmedArtistName, tracks: [], loading: true });
+      void api
+        .get<{ online?: { enabled: boolean; results: OnlineSearchHit[] } }>(
+          `/api/search?q=${encodeURIComponent(trimmedArtistName)}&online=1&limit=25`,
+        )
+        .then((res) => {
+          if (cancelled) return;
+          const hits = res?.online?.results ?? [];
+          setOnlineState({ key: trimmedArtistName, tracks: hits.map(onlineHitToTrack), loading: false });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setOnlineState({ key: trimmedArtistName, tracks: [], loading: false });
+        });
+    }, 0);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [artist?.name]);
+  }, [trimmedArtistName]);
+
+  const onlineTracks = useMemo(
+    () => (trimmedArtistName && onlineState.key === trimmedArtistName ? onlineState.tracks : []),
+    [trimmedArtistName, onlineState],
+  );
+  const onlineLoading = Boolean(trimmedArtistName) && (onlineState.key !== trimmedArtistName || onlineState.loading);
 
   // Combine local tracks + deduped online tracks from the instant streaming API.
   const artistTracks = useMemo(() => {
